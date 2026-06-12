@@ -154,6 +154,11 @@ function RunService.StartRun(leaderPlayer)
 		return nil
 	end
 
+	if party.runActive then
+		print(("[RunService] Party %d is already marked as running."):format(party.id))
+		return nil
+	end
+
 	local existingRunId = runIdByPartyId[party.id]
 	if existingRunId and activeRunsById[existingRunId] then
 		print(("[RunService] Party %d already has active run %d."):format(party.id, existingRunId))
@@ -180,6 +185,7 @@ function RunService.StartRun(leaderPlayer)
 
 	activeRunsById[run.id] = run
 	runIdByPartyId[party.id] = run.id
+	partyService.SetRunActive(party.id, true)
 	runStatsService.InitializeRun(run)
 
 	for _, player in ipairs(run.players) do
@@ -239,6 +245,7 @@ function RunService.CompleteRun(runId)
 	run.WaitingForChoice = false
 	run.PendingEncounterChoices = {}
 	runIdByPartyId[run.partyId] = nil
+	partyService.SetRunActive(run.partyId, false)
 
 	for _, player in ipairs(run.players) do
 		runIdByPlayer[player] = nil
@@ -266,6 +273,7 @@ function RunService.EndRun(runId, reason)
 	run.WaitingForChoice = false
 	run.PendingEncounterChoices = {}
 	runIdByPartyId[run.partyId] = nil
+	partyService.SetRunActive(run.partyId, false)
 
 	for _, player in ipairs(run.players) do
 		runIdByPlayer[player] = nil

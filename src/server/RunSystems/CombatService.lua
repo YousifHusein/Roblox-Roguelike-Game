@@ -66,9 +66,15 @@ function CombatService.HandleAttackRequest(player)
 
 	lastAttackTimesByPlayer[player] = now
 
-	local enemyState, distance = enemyService.GetClosestEnemyInRange(run.id, rootPart.Position, CombatConfig.AttackRange)
+	local enemyState, distance = enemyService.GetClosestEnemyInCone(
+		run.id,
+		rootPart.Position,
+		rootPart.CFrame.LookVector,
+		CombatConfig.AttackRange,
+		CombatConfig.AttackConeAngle
+	)
 	if not enemyState then
-		print(("[CombatService] %s attacked but hit nothing."):format(player.Name))
+		print(("[CombatService] %s attacked but no enemy was inside the forward cone."):format(player.Name))
 		return
 	end
 

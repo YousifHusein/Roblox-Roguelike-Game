@@ -8,27 +8,37 @@ local StageService = {}
 local waveService
 local teleportService
 
+local function findSpawnPart(spawnName)
+	local stageSpawns = Workspace:FindFirstChild("StageSpawns")
+	local spawnPart = stageSpawns and stageSpawns:FindFirstChild(spawnName)
+
+	if not spawnPart then
+		spawnPart = Workspace:FindFirstChild(spawnName)
+	end
+
+	if spawnPart and not spawnPart:IsA("BasePart") then
+		print(("[StageService] %s exists but is not a BasePart."):format(spawnPart:GetFullName()))
+		return nil
+	end
+
+	return spawnPart
+end
+
 function StageService.Init(dependencies)
 	waveService = dependencies.WaveService
 	teleportService = dependencies.TeleportService
 end
 
 function StageService.GetSpawnForStage(stageType)
-	local stageSpawns = Workspace:FindFirstChild("StageSpawns")
-	if not stageSpawns then
-		print("[StageService] Workspace.StageSpawns is missing.")
-		return nil
-	end
-
 	local spawnName = StageConfig.SpawnNamesByStageType[stageType]
 	if not spawnName then
 		print(("[StageService] No spawn mapping exists for stage type %s."):format(tostring(stageType)))
 		return nil
 	end
 
-	local spawnPart = stageSpawns:FindFirstChild(spawnName)
+	local spawnPart = findSpawnPart(spawnName)
 	if not spawnPart then
-		print(("[StageService] Workspace.StageSpawns.%s is missing."):format(spawnName))
+		print(("[StageService] Could not find %s in Workspace.StageSpawns or Workspace."):format(spawnName))
 	end
 
 	return spawnPart
@@ -40,23 +50,21 @@ function StageService.TeleportPartyToStage(run, stageType)
 end
 
 function StageService.TeleportPartyToCamp(run)
-	local stageSpawns = Workspace:FindFirstChild("StageSpawns")
-	local campSpawn = stageSpawns and (stageSpawns:FindFirstChild("CampSpawn") or stageSpawns:FindFirstChild("BaseSpawn"))
+	local campSpawn = findSpawnPart("BaseSpawn")
 
 	if not campSpawn then
-		print("[StageService] Workspace.StageSpawns.CampSpawn or BaseSpawn is missing.")
+		print("[StageService] Could not find BaseSpawn in Workspace.StageSpawns or Workspace.")
 		return
 	end
 
-	teleportService.TeleportPartyToStage(run, "Camp", campSpawn)
+	teleportService.TeleportPartyToStage(run, StageConfig.StageTypes.Camp, campSpawn)
 end
 
 function StageService.TeleportPartyToHub(run)
-	local stageSpawns = Workspace:FindFirstChild("StageSpawns")
-	local hubSpawn = stageSpawns and stageSpawns:FindFirstChild("HubSpawn")
+	local hubSpawn = findSpawnPart("HubSpawn") or findSpawnPart("BaseSpawn")
 
 	if not hubSpawn then
-		print("[StageService] Workspace.StageSpawns.HubSpawn is missing.")
+		print("[StageService] Could not find HubSpawn or BaseSpawn.")
 		return
 	end
 

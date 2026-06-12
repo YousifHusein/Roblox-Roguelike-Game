@@ -51,12 +51,15 @@ local function buildChoiceSet(run)
 		return { cloneChoice(bossEncounter) }
 	end
 
-	local choices = {}
+	local combatEncounter = EncounterConfig.GetEncounterById(EncounterConfig.EncounterTypes.Combat)
+	local choices = { cloneChoice(combatEncounter) }
 	local eligible = EncounterConfig.GetEligibleEncounters(run.MainStageNumber)
 	local pool = {}
 
 	for _, encounter in ipairs(eligible) do
-		table.insert(pool, encounter)
+		if encounter.Id ~= EncounterConfig.EncounterTypes.Combat then
+			table.insert(pool, encounter)
+		end
 	end
 
 	while #choices < 3 and #pool > 0 do

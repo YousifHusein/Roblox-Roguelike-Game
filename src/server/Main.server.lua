@@ -106,6 +106,7 @@ WaveService.Init({
 EnemyService.Init({
 	RunService = RunService,
 	WaveService = WaveService,
+	RemoteFolder = remotes,
 })
 StageService.Init({
 	WaveService = WaveService,

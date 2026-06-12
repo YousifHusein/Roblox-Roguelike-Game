@@ -111,17 +111,26 @@ local function bindGui(guiName, childNames)
 	return bindings
 end
 
-local PartyGui = bindGui("PartyGui", {
-	"TitleLabel",
-	"StatusLabel",
-	"CreatePartyButton",
-	"StartRunButton",
-	"LeavePartyButton",
-	"JoinNameBox",
-	"JoinPartyButton",
-	"PartyMembersLabel",
-	"OpenPartiesFrame",
-})
+local function bindPartyGui()
+	local gui = waitForUi(playerGui, "PartyGui")
+	local openPartyMenu = waitForUi(gui, "OpenPartyMenu")
+	local partyTemplate = waitForUi(gui, "PartyTemplate")
+	local mainFrame = waitForUi(gui, "MainFrame")
+
+	return {
+		Gui = gui,
+		OpenPartyMenu = openPartyMenu,
+		OpenPartyButton = waitForUi(openPartyMenu, "OpenPartyButton"),
+		PartyTemplate = partyTemplate,
+		MainFrame = mainFrame,
+		OpenPartiesFrame = waitForUi(mainFrame, "OpenPartiesFrame"),
+		CreatePartyButton = waitForUi(mainFrame, "CreatePartyButton"),
+		ClosePartyMenuButton = waitForUi(mainFrame, "ClosePartyMenuButton"),
+		SearchPartyBox = waitForUi(mainFrame, "SearchPartyBox"),
+	}
+end
+
+local PartyGui = bindPartyGui()
 
 local EncounterChoiceGui = bindGui("EncounterChoiceGui", {
 	"RegionLabel",
@@ -154,6 +163,8 @@ local currentStats = {}
 local availableParties = {}
 local encounterChoices = {}
 local selectedEncounter = nil
+local partyBrowserOpen = false
+local activePartyPanel = nil
 
 local function setVisible(instance, visible)
 	if instance then
@@ -203,6 +214,10 @@ end
 
 local function hasActiveRun()
 	return currentRun ~= nil and currentRun.runActive == true
+end
+
+local function isPartyRunning()
+	return hasActiveRun() or (currentParty ~= nil and currentParty.isAvailable == false)
 end
 
 local function isInCombatStage()
@@ -260,7 +275,7 @@ local function clearDynamicPartyButtons()
 	end
 
 	for _, child in ipairs(PartyGui.OpenPartiesFrame:GetChildren()) do
-		if child:GetAttribute("DynamicOpenPartyButton") == true then
+		if child:GetAttribute("DynamicPartyBrowserEntry") == true then
 			child:Destroy()
 		end
 	end
@@ -269,26 +284,45 @@ end
 local function createOpenPartyButton(party, layoutOrder)
 	local button = Instance.new("TextButton")
 	button.Name = "OpenParty_" .. tostring(party.id)
-	button:SetAttribute("DynamicOpenPartyButton", true)
+	button:SetAttribute("DynamicPartyBrowserEntry", true)
 	button.AutoButtonColor = true
 	button.BackgroundColor3 = Color3.fromRGB(35, 43, 56)
 	button.BorderSizePixel = 0
 	button.Font = Enum.Font.GothamSemibold
 	button.LayoutOrder = layoutOrder
 	button.Size = UDim2.new(1, 0, 0, 42)
-	button.Text = ("%s's Party - %d/4"):format(party.leaderName, #(party.memberNames or {}))
+	button.Text = ("%s's Party - %d/%d"):format(
+		party.leaderName,
+		party.memberCount or #(party.memberNames or {}),
+		party.maxMembers or 4
+	)
 	button.TextColor3 = Color3.fromRGB(245, 248, 252)
 	button.TextSize = 14
 	button.TextWrapped = true
 	button.Parent = PartyGui.OpenPartiesFrame
 
 	button.Activated:Connect(function()
-		if not currentParty then
+		if not currentParty and party.isAvailable ~= false and party.isFull ~= true then
 			joinPartyRemote:FireServer(party.leaderName)
 		end
 	end)
 
 	return button
+end
+
+local function createEmptyPartyLabel()
+	local label = Instance.new("TextLabel")
+	label.Name = "EmptyPartyList"
+	label:SetAttribute("DynamicPartyBrowserEntry", true)
+	label.BackgroundTransparency = 1
+	label.Font = Enum.Font.Gotham
+	label.LayoutOrder = 1
+	label.Size = UDim2.new(1, 0, 0, 42)
+	label.Text = "No open parties found."
+	label.TextColor3 = Color3.fromRGB(170, 180, 195)
+	label.TextSize = 14
+	label.TextWrapped = true
+	label.Parent = PartyGui.OpenPartiesFrame
 end
 
 local function renderPartyList()
@@ -298,9 +332,30 @@ local function renderPartyList()
 		return
 	end
 
+	local searchText = ""
+	if PartyGui.SearchPartyBox and PartyGui.SearchPartyBox:IsA("TextBox") then
+		searchText = string.lower(string.gsub(PartyGui.SearchPartyBox.Text, "^%s*(.-)%s*$", "%1"))
+	end
+
 	local joinableParties = {}
 	for _, party in ipairs(availableParties) do
-		if not currentParty and party.leaderName ~= player.Name then
+		local matchesSearch = searchText == ""
+			or string.find(string.lower(party.leaderName or ""), searchText, 1, true) ~= nil
+
+		if not matchesSearch then
+			for _, memberName in ipairs(party.memberNames or {}) do
+				if string.find(string.lower(memberName), searchText, 1, true) then
+					matchesSearch = true
+					break
+				end
+			end
+		end
+
+		if not currentParty
+			and party.leaderName ~= player.Name
+			and party.isAvailable ~= false
+			and party.isFull ~= true
+			and matchesSearch then
 			table.insert(joinableParties, party)
 		end
 	end
@@ -309,31 +364,115 @@ local function renderPartyList()
 		createOpenPartyButton(party, index)
 	end
 
-	PartyGui.OpenPartiesFrame.Visible = currentParty == nil
+	if #joinableParties == 0 then
+		createEmptyPartyLabel()
+	end
 end
 
-local function renderPartyUi()
-	if not PartyGui.MainFrame then
+local function destroyActivePartyPanel()
+	if activePartyPanel then
+		activePartyPanel:Destroy()
+		activePartyPanel = nil
+	end
+end
+
+local function getMemberRecords()
+	if currentParty and currentParty.members then
+		return currentParty.members
+	end
+
+	local records = {}
+	for _, memberName in ipairs(currentParty and currentParty.memberNames or {}) do
+		table.insert(records, {
+			name = memberName,
+			class = "Adventurer",
+			level = 1,
+		})
+	end
+
+	return records
+end
+
+local function renderActivePartyPanel()
+	destroyActivePartyPanel()
+
+	if not currentParty or not PartyGui.PartyTemplate or isPartyRunning() then
 		return
 	end
 
-	local activeRun = hasActiveRun()
-	setVisible(PartyGui.MainFrame, not activeRun)
-	setText(PartyGui.TitleLabel, "Party")
+	local panel = PartyGui.PartyTemplate:Clone()
+	panel.Name = "ActivePartyPanel"
+	panel:SetAttribute("DynamicActivePartyPanel", true)
+	panel.Visible = true
+	panel.Parent = PartyGui.Gui
+	activePartyPanel = panel
 
-	if currentParty then
-		local leaderSuffix = isLeader() and " (you)" or ""
-		setText(PartyGui.StatusLabel, ("Leader: %s%s"):format(currentParty.leaderName, leaderSuffix))
-		setText(PartyGui.PartyMembersLabel, ("Members: %s"):format(table.concat(currentParty.memberNames or {}, ", ")))
-	else
-		setText(PartyGui.StatusLabel, "Create a party or join one by leader name.")
-		setText(PartyGui.PartyMembersLabel, "Members: none")
+	local playerListFrame = waitForUi(panel, "PlayerListFrame")
+	local slotTemplate = waitForUi(playerListFrame, "PlayerSlotTemplate")
+
+	if slotTemplate then
+		slotTemplate.Visible = false
+
+		for index, member in ipairs(getMemberRecords()) do
+			local slot = slotTemplate:Clone()
+			slot.Name = "PlayerSlot_" .. tostring(member.userId or index)
+			slot:SetAttribute("DynamicPlayerSlot", true)
+			slot.LayoutOrder = index
+			slot.Visible = true
+			slot.Parent = playerListFrame
+
+			local nameLabel = waitForUi(slot, "NameLabel")
+			local levelLabel = waitForUi(slot, "LevelLabel")
+			local leaderSuffix = member.name == currentParty.leaderName and " (Leader)" or ""
+
+			setText(nameLabel, tostring(member.name or "Unknown") .. leaderSuffix)
+			setText(levelLabel, ("%s %s"):format(
+				tostring(member.class or "Adventurer"),
+				tostring(member.level or 1)
+			))
+		end
 	end
 
-	setButtonEnabled(PartyGui.CreatePartyButton, currentParty == nil)
-	setButtonEnabled(PartyGui.JoinPartyButton, currentParty == nil)
-	setButtonEnabled(PartyGui.StartRunButton, currentParty ~= nil and isLeader() and not activeRun)
-	setButtonEnabled(PartyGui.LeavePartyButton, currentParty ~= nil)
+	local leaveButton = waitForUi(panel, "LeavePartyButton")
+	local startButton = waitForUi(panel, "StartRunButton")
+
+	if leaveButton then
+		leaveButton.Activated:Connect(function()
+			if currentParty and not hasActiveRun() then
+				leavePartyRemote:FireServer()
+			end
+		end)
+	end
+
+	if startButton then
+		startButton.Visible = isLeader()
+		setButtonEnabled(startButton, isLeader())
+		startButton.Activated:Connect(function()
+			if currentParty and isLeader() and not hasActiveRun() then
+				startRunRemote:FireServer()
+			end
+		end)
+	end
+end
+
+local function renderPartyUi()
+	local activeRun = isPartyRunning()
+
+	if PartyGui.PartyTemplate then
+		PartyGui.PartyTemplate.Visible = false
+	end
+
+	setVisible(PartyGui.OpenPartyButton, not activeRun)
+	setVisible(PartyGui.MainFrame, partyBrowserOpen and currentParty == nil and not activeRun)
+
+	if currentParty and not activeRun then
+		partyBrowserOpen = false
+		setVisible(PartyGui.MainFrame, false)
+		renderActivePartyPanel()
+	else
+		destroyActivePartyPanel()
+	end
+
 	renderPartyList()
 end
 
@@ -421,46 +560,40 @@ local function requestAttack()
 	end
 end
 
+if PartyGui.OpenPartyButton then
+	PartyGui.OpenPartyButton.Activated:Connect(function()
+		if isPartyRunning() then
+			return
+		end
+
+		if currentParty then
+			renderActivePartyPanel()
+		else
+			partyBrowserOpen = true
+			renderPartyUi()
+		end
+	end)
+end
+
+if PartyGui.ClosePartyMenuButton then
+	PartyGui.ClosePartyMenuButton.Activated:Connect(function()
+		partyBrowserOpen = false
+		setVisible(PartyGui.MainFrame, false)
+	end)
+end
+
 if PartyGui.CreatePartyButton then
 	PartyGui.CreatePartyButton.Activated:Connect(function()
-		if not currentParty then
+		if not currentParty and not isPartyRunning() then
+			setButtonEnabled(PartyGui.CreatePartyButton, false)
 			createPartyRemote:FireServer()
 		end
 	end)
 end
 
-if PartyGui.JoinPartyButton then
-	PartyGui.JoinPartyButton.Activated:Connect(function()
-		if currentParty then
-			return
-		end
-
-		local leaderName = PartyGui.JoinNameBox and string.gsub(PartyGui.JoinNameBox.Text, "^%s*(.-)%s*$", "%1") or ""
-		if leaderName == "" then
-			setPlaceholder(PartyGui.JoinNameBox, "Type a leader name first")
-			return
-		end
-
-		joinPartyRemote:FireServer(leaderName)
-	end)
-end
-
-if PartyGui.StartRunButton then
-	PartyGui.StartRunButton.Activated:Connect(function()
-		if currentParty and isLeader() and not hasActiveRun() then
-			startRunRemote:FireServer()
-		end
-	end)
-end
-
-if PartyGui.LeavePartyButton then
-	PartyGui.LeavePartyButton.Activated:Connect(function()
-		if currentParty then
-			leavePartyRemote:FireServer()
-			currentParty = nil
-			currentRun = nil
-			updateUi()
-		end
+if PartyGui.SearchPartyBox and PartyGui.SearchPartyBox:IsA("TextBox") then
+	PartyGui.SearchPartyBox:GetPropertyChangedSignal("Text"):Connect(function()
+		renderPartyList()
 	end)
 end
 
@@ -498,6 +631,14 @@ end)
 
 partyUpdatedRemote.OnClientEvent:Connect(function(party)
 	currentParty = party
+
+	if currentParty then
+		partyBrowserOpen = false
+	else
+		destroyActivePartyPanel()
+	end
+
+	setButtonEnabled(PartyGui.CreatePartyButton, currentParty == nil)
 	updateUi()
 end)
 

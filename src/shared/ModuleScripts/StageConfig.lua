@@ -9,11 +9,11 @@ StageConfig.StageTypes = {
 }
 
 StageConfig.SpawnNamesByStageType = {
-	[StageConfig.StageTypes.Combat] = "CombatSpawn",
+	[StageConfig.StageTypes.Combat] = "ForestBifrostSpawn",
 	[StageConfig.StageTypes.Base] = "BaseSpawn",
-	[StageConfig.StageTypes.Camp] = "CampSpawn",
-	[StageConfig.StageTypes.Shop] = "ShopSpawn",
-	[StageConfig.StageTypes.Boss] = "BossSpawn",
+	[StageConfig.StageTypes.Camp] = "BaseSpawn",
+	[StageConfig.StageTypes.Shop] = "BaseSpawn",
+	[StageConfig.StageTypes.Boss] = "ForestBifrostSpawn",
 }
 
 return StageConfig

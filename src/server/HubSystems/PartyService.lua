@@ -1,12 +1,36 @@
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local PartyConfig = require(ReplicatedStorage.ModuleScripts.PartyConfig)
 
 local PartyService = {}
 
 local partiesById = {}
 local partyIdByPlayer = {}
+local statConnectionsByPlayer = {}
 local nextPartyId = 0
 
 local remotes
+
+local function getPlayerClass(player)
+	local className = player:GetAttribute("Class")
+	if typeof(className) == "string" and className ~= "" then
+		return className
+	end
+
+	return PartyConfig.DefaultClass
+end
+
+local function getPlayerLevel(player)
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local levelValue = leaderstats and leaderstats:FindFirstChild("Level")
+
+	if levelValue and levelValue:IsA("ValueBase") and typeof(levelValue.Value) == "number" then
+		return levelValue.Value
+	end
+
+	return PartyConfig.DefaultLevel
+end
 
 local function getPlayerNames(players)
 	local names = {}
@@ -18,15 +42,38 @@ local function getPlayerNames(players)
 	return names
 end
 
+local function getMemberRecords(players)
+	local members = {}
+
+	for _, player in ipairs(players) do
+		table.insert(members, {
+			name = player.Name,
+			userId = player.UserId,
+			class = getPlayerClass(player),
+			level = getPlayerLevel(player),
+		})
+	end
+
+	return members
+end
+
 local function sanitizeParty(party)
 	if not party then
 		return nil
 	end
 
+	local memberCount = #party.members
+
 	return {
 		id = party.id,
 		leaderName = party.leader.Name,
+		leaderUserId = party.leader.UserId,
 		memberNames = getPlayerNames(party.members),
+		members = getMemberRecords(party.members),
+		memberCount = memberCount,
+		maxMembers = PartyConfig.MaxMembers,
+		isFull = memberCount >= PartyConfig.MaxMembers,
+		isAvailable = party.runActive ~= true,
 	}
 end
 
@@ -46,7 +93,9 @@ local function getPublicParties()
 	local publicParties = {}
 
 	for _, party in pairs(partiesById) do
-		table.insert(publicParties, sanitizeParty(party))
+		if party.runActive ~= true and #party.members < PartyConfig.MaxMembers then
+			table.insert(publicParties, sanitizeParty(party))
+		end
 	end
 
 	table.sort(publicParties, function(left, right)
@@ -70,6 +119,82 @@ local function firePartyCleared(player)
 	end
 end
 
+local function refreshPlayerParty(player)
+	local party = PartyService.GetParty(player)
+	if party then
+		firePartyUpdated(party)
+		broadcastPartyList()
+	end
+end
+
+local function disconnectPlayerStatConnections(player)
+	local connections = statConnectionsByPlayer[player]
+	if not connections then
+		return
+	end
+
+	for _, connection in ipairs(connections) do
+		connection:Disconnect()
+	end
+
+	statConnectionsByPlayer[player] = nil
+end
+
+local function watchPlayerStats(player)
+	disconnectPlayerStatConnections(player)
+
+	local connections = {}
+	local levelConnection
+	local leaderstatsConnection
+
+	local function connectLevelValue()
+		if levelConnection then
+			levelConnection:Disconnect()
+			levelConnection = nil
+		end
+
+		if leaderstatsConnection then
+			leaderstatsConnection:Disconnect()
+			leaderstatsConnection = nil
+		end
+
+		local leaderstats = player:FindFirstChild("leaderstats")
+		if not leaderstats then
+			return
+		end
+
+		local levelValue = leaderstats:FindFirstChild("Level")
+		if levelValue and levelValue:IsA("ValueBase") then
+			levelConnection = levelValue.Changed:Connect(function()
+				refreshPlayerParty(player)
+			end)
+			table.insert(connections, levelConnection)
+		end
+
+		leaderstatsConnection = leaderstats.ChildAdded:Connect(function(child)
+			if child.Name == "Level" then
+				connectLevelValue()
+				refreshPlayerParty(player)
+			end
+		end)
+		table.insert(connections, leaderstatsConnection)
+	end
+
+	table.insert(connections, player:GetAttributeChangedSignal("Class"):Connect(function()
+		refreshPlayerParty(player)
+	end))
+
+	table.insert(connections, player.ChildAdded:Connect(function(child)
+		if child.Name == "leaderstats" then
+			connectLevelValue()
+			refreshPlayerParty(player)
+		end
+	end))
+
+	connectLevelValue()
+	statConnectionsByPlayer[player] = connections
+end
+
 function PartyService.Init(remoteFolder)
 	remotes = {
 		PartyUpdated = remoteFolder:WaitForChild("PartyUpdated"),
@@ -90,10 +215,12 @@ function PartyService.CreateParty(player)
 		id = nextPartyId,
 		leader = player,
 		members = { player },
+		runActive = false,
 	}
 
 	partiesById[party.id] = party
 	partyIdByPlayer[player] = party.id
+	watchPlayerStats(player)
 
 	print(("[PartyService] %s created party %d and became leader."):format(player.Name, party.id))
 	firePartyUpdated(party)
@@ -123,6 +250,16 @@ function PartyService.JoinParty(player, leaderPlayer)
 		return nil
 	end
 
+	if targetParty.runActive then
+		print(("[PartyService] %s tried to join party %d during an active run."):format(player.Name, targetParty.id))
+		return nil
+	end
+
+	if #targetParty.members >= PartyConfig.MaxMembers then
+		print(("[PartyService] %s tried to join full party %d."):format(player.Name, targetParty.id))
+		return nil
+	end
+
 	local existingParty = PartyService.GetParty(player)
 	if existingParty and existingParty.id == targetParty.id then
 		print(("[PartyService] %s is already in party %d."):format(player.Name, targetParty.id))
@@ -135,6 +272,7 @@ function PartyService.JoinParty(player, leaderPlayer)
 
 	table.insert(targetParty.members, player)
 	partyIdByPlayer[player] = targetParty.id
+	watchPlayerStats(player)
 
 	print(("[PartyService] %s joined %s's party %d."):format(player.Name, leaderPlayer.Name, targetParty.id))
 	firePartyUpdated(targetParty)
@@ -151,6 +289,7 @@ function PartyService.LeaveParty(player)
 
 	local party = partiesById[partyId]
 	partyIdByPlayer[player] = nil
+	disconnectPlayerStatConnections(player)
 
 	if not party then
 		return nil
@@ -180,6 +319,20 @@ function PartyService.LeaveParty(player)
 
 	firePartyUpdated(party)
 	firePartyCleared(player)
+	broadcastPartyList()
+
+	return party
+end
+
+function PartyService.SetRunActive(partyId, isActive)
+	local party = partiesById[partyId]
+	if not party then
+		return nil
+	end
+
+	party.runActive = isActive == true
+	print(("[PartyService] Party %d run availability changed: %s."):format(party.id, tostring(party.runActive)))
+	firePartyUpdated(party)
 	broadcastPartyList()
 
 	return party
